@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>mini shop</title>
+<style>
+  :root { --bg:#0f1115; --card:#1a1d24; --line:#2a2f3a; --txt:#e7e9ee; --mut:#9aa3b2; --acc:#5b8cff; --ok:#3ecf8e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,sans-serif; background:var(--bg); color:var(--txt); }
+  header { display:flex; justify-content:space-between; align-items:center; padding:12px 22px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; }
+  header h1 { font-size:18px; margin:0; }
+  .row { display:flex; gap:8px; align-items:center; }
+  main { max-width:1000px; margin:0 auto; padding:22px; }
+  input, button, select { font:inherit; }
+  input { background:#11141a; border:1px solid var(--line); border-radius:8px; color:var(--txt); padding:8px 10px; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:8px 13px; cursor:pointer; font-weight:600; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--mut); font-weight:500; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .mut { color:var(--mut); font-size:13px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(220px,1fr)); gap:16px; }
+  .product { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; display:flex; flex-direction:column; }
+  .thumb { font-size:54px; text-align:center; padding:14px 0; }
+  .price { color:var(--ok); font-weight:700; font-size:17px; }
+  .badge { font-size:12px; color:var(--mut); }
+  .hide { display:none; }
+  .err { color:#ff6b6b; font-size:13px; min-height:18px; }
+  .overlay { position:fixed; inset:0; background:rgba(0,0,0,.6); display:flex; align-items:center; justify-content:center; z-index:20; }
+  .modal { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px; width:520px; max-width:94vw; max-height:88vh; overflow:auto; }
+  .stack > * + * { margin-top:12px; }
+  .line { display:flex; justify-content:space-between; align-items:center; border-top:1px solid var(--line); padding:10px 0; }
+  .auth { max-width:360px; margin:70px auto; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px; }
+  .pill { background:#11141a; border:1px solid var(--line); border-radius:20px; padding:1px 9px; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛍️ mini shop</h1>
+  <div class="row" id="topbar"></div>
+</header>
+
+<!-- auth gate (browsing allowed without login; cart/checkout need login) -->
+<main>
+  <div id="authView" class="auth hide">
+    <div class="card stack">
+      <b id="authTitle">Log in</b>
+      <input id="u" placeholder="username" autocomplete="off" style="width:100%"/>
+      <input id="p" type="password" placeholder="password" style="width:100%"/>
+      <div class="row">
+        <button id="authBtn">Log in</button>
+        <button class="ghost" id="toggleAuth">Need an account? Sign up</button>
+        <button class="ghost" onclick="closeAuth()">browse only</button>
+      </div>
+      <div class="err" id="authErr"></div>
+    </div>
+  </div>
+
+  <div id="shopView">
+    <h2 style="margin:0 0 14px">Products</h2>
+    <div class="grid" id="grid"></div>
+  </div>
+</main>
+
+<div id="detailModal" class="overlay hide"></div>
+<div id="cartModal" class="overlay hide"></div>
+<div id="ordersModal" class="overlay hide"></div>
+
+<script>
+let token = localStorage.getItem('shop_token') || '';
+let me = JSON.parse(localStorage.getItem('shop_me') || 'null');
+let signup = false, products = [];
+
+const $ = (id) => document.getElementById(id);
+const esc = (s='') => String(s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const money = (n) => '$' + Number(n).toFixed(2);
+function headers(){ return token ? { 'Content-Type':'application/json', Authorization:'Bearer '+token } : { 'Content-Type':'application/json' }; }
+async function api(path, opts={}) {
+  const r = await fetch(path, { headers: headers(), ...opts });
+  const data = await r.json().catch(()=>({}));
+  if (!r.ok) throw new Error(data.error || 'error');
+  return data;
+}
+function authed(){ return !!token; }
+
+function renderTop() {
+  $('topbar').innerHTML = authed()
+    ? `<button class="ghost" onclick="openOrders()">Orders</button>
+       <button class="ghost" onclick="openCart()">🛒 Cart <span id="cartCount" class="pill"></span></button>
+       <span class="mut">@${me.username}</span>
+       <button class="ghost" onclick="logout()">logout</button>`
+    : `<button onclick="openAuth()">Log in</button>`;
+  if (authed()) refreshCartCount();
+}
+function openAuth(){ $('authView').classList.remove('hide'); $('shopView').classList.add('hide'); }
+function closeAuth(){ $('authView').classList.add('hide'); $('shopView').classList.remove('hide'); }
+function logout(){ token=''; me=null; localStorage.removeItem('shop_token'); localStorage.removeItem('shop_me'); renderTop(); }
+
+$('toggleAuth').onclick = () => {
+  signup=!signup;
+  $('authTitle').textContent = signup?'Sign up':'Log in';
+  $('authBtn').textContent = signup?'Sign up':'Log in';
+  $('toggleAuth').textContent = signup?'Have an account? Log in':'Need an account? Sign up';
+};
+$('authBtn').onclick = async () => {
+  $('authErr').textContent='';
+  try {
+    const d = await api('/api/'+(signup?'signup':'login'), { method:'POST',
+      body: JSON.stringify({ username:$('u').value.trim(), password:$('p').value }) });
+    token=d.token; me=d.user;
+    localStorage.setItem('shop_token', token); localStorage.setItem('shop_me', JSON.stringify(me));
+    closeAuth(); renderTop();
+  } catch(e){ $('authErr').textContent = e.message; }
+};
+
+// --- products ---
+async function loadProducts() {
+  products = await api('/api/products');
+  $('grid').innerHTML = products.map(p => `
+    <div class="product">
+      <div class="thumb">${p.image || '📦'}</div>
+      <b>${esc(p.name)}</b>
+      <div class="mut" style="flex:1; margin:6px 0">${esc(p.description)}</div>
+      <div class="row" style="justify-content:space-between; margin-bottom:10px">
+        <span class="price">${money(p.price)}</span>
+        <span class="badge">${p.stock>0?p.stock+' in stock':'sold out'}</span>
+      </div>
+      <div class="row">
+        <button class="ghost" onclick="openDetail(${p.id})">Details</button>
+        <button onclick="addToCart(${p.id},1)" ${p.stock<=0?'disabled':''}>Add to cart</button>
+      </div>
+    </div>`).join('');
+}
+
+function openDetail(id) {
+  const p = products.find(x=>x.id===id);
+  $('detailModal').classList.remove('hide');
+  $('detailModal').innerHTML = `<div class="modal stack" onclick="event.stopPropagation()">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(p.name)}</h2>
+      <button class="ghost" onclick="close_('detailModal')">✕</button></div>
+    <div class="thumb" style="font-size:90px">${p.image||'📦'}</div>
+    <p>${esc(p.description)}</p>
+    <div class="row" style="justify-content:space-between">
+      <span class="price" style="font-size:22px">${money(p.price)}</span>
+      <span class="badge">${p.stock>0?p.stock+' in stock':'sold out'}</span>
+    </div>
+    <div class="row">
+      <input id="qtyD" type="number" min="1" max="${p.stock}" value="1" style="width:70px"/>
+      <button onclick="addToCart(${p.id}, Number(document.getElementById('qtyD').value))" ${p.stock<=0?'disabled':''}>Add to cart</button>
+    </div>
+  </div>`;
+  $('detailModal').onclick = () => close_('detailModal');
+}
+
+// --- cart ---
+async function addToCart(id, qty) {
+  if (!authed()) { openAuth(); return; }
+  try {
+    await api('/api/cart', { method:'POST', body: JSON.stringify({ product_id:id, qty }) });
+    refreshCartCount();
+    flash('Added to cart');
+  } catch(e){ alert(e.message); }
+}
+async function refreshCartCount() {
+  try { const c = await api('/api/cart'); const el=$('cartCount'); if(el) el.textContent = c.items.reduce((s,i)=>s+i.qty,0) || ''; } catch {}
+}
+async function openCart() {
+  const c = await api('/api/cart');
+  $('cartModal').classList.remove('hide');
+  $('cartModal').innerHTML = `<div class="modal stack" onclick="event.stopPropagation()">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">Your cart</h2>
+      <button class="ghost" onclick="close_('cartModal')">✕</button></div>
+    ${c.items.length ? c.items.map(i=>`
+      <div class="line">
+        <div><b>${i.image||''} ${esc(i.name)}</b><div class="mut">${money(i.price)} each</div></div>
+        <div class="row">
+          <button class="ghost" onclick="setQty(${i.product_id},${i.qty-1})">−</button>
+          <span>${i.qty}</span>
+          <button class="ghost" onclick="setQty(${i.product_id},${i.qty+1})">+</button>
+          <b style="width:70px; text-align:right">${money(i.line_total)}</b>
+          <button class="ghost" onclick="removeItem(${i.product_id})">🗑</button>
+        </div>
+      </div>`).join('') : '<p class="mut">Cart is empty.</p>'}
+    ${c.items.length ? `<div class="line"><b>Total</b><b class="price" style="font-size:18px">${money(c.total)}</b></div>
+      <button onclick="checkout()" style="width:100%">Checkout — ${money(c.total)}</button>` : ''}
+  </div>`;
+  $('cartModal').onclick = () => close_('cartModal');
+}
+async function setQty(id, qty) {
+  try { await api('/api/cart', { method:'POST', body: JSON.stringify({ product_id:id, qty, set:true }) }); openCart(); refreshCartCount(); }
+  catch(e){ alert(e.message); }
+}
+async function removeItem(id) { await api('/api/cart/'+id, { method:'DELETE' }); openCart(); refreshCartCount(); }
+
+async function checkout() {
+  try {
+    const o = await api('/api/checkout', { method:'POST' });
+    close_('cartModal'); refreshCartCount(); loadProducts();
+    flash(`Order #${o.order_id} placed — ${money(o.total)} ✓`);
+  } catch(e){ alert(e.message); }
+}
+
+// --- orders ---
+async function openOrders() {
+  const orders = await api('/api/orders');
+  $('ordersModal').classList.remove('hide');
+  $('ordersModal').innerHTML = `<div class="modal stack" onclick="event.stopPropagation()">
+    <div class="row" style="justify-content:space-between"><h2 style="margin:0">Order history</h2>
+      <button class="ghost" onclick="close_('ordersModal')">✕</button></div>
+    ${orders.length ? orders.map(o=>`
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <b>Order #${o.id}</b><span class="pill">${o.status}</span>
+        </div>
+        <div class="mut">${o.created_at}</div>
+        ${o.items.map(it=>`<div class="line"><span>${esc(it.name)} ×${it.qty}</span><span>${money(it.price*it.qty)}</span></div>`).join('')}
+        <div class="line"><b>Total</b><b class="price">${money(o.total)}</b></div>
+      </div>`).join('') : '<p class="mut">No orders yet.</p>'}
+  </div>`;
+  $('ordersModal').onclick = () => close_('ordersModal');
+}
+
+function close_(id){ $(id).classList.add('hide'); }
+function flash(msg) {
+  const d = document.createElement('div');
+  d.textContent = msg;
+  d.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#3ecf8e;color:#04210f;padding:10px 16px;border-radius:10px;font-weight:600;z-index:50';
+  document.body.appendChild(d); setTimeout(()=>d.remove(), 1800);
+}
+
+renderTop(); loadProducts();
+</script>
+</body>
+</html>

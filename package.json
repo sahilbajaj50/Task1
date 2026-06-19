@@ -1,0 +1,13 @@
+{
+  "name": "mini-shop",
+  "version": "1.0.0",
+  "description": "Basic e-commerce store — products, cart, checkout, orders, auth",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
